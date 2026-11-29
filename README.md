@@ -2,46 +2,65 @@
 
 **Your Shop, Your Voice, Your Smart Business Assistant**
 
-DukaanSaathi is a voice-first AI shop assistant designed for Indian shopkeepers (_dukaandars_). Manage your inventory, record sales, and get business insights — all through natural voice commands in Hindi, Hinglish, or English. No complicated software to learn, no expensive subscriptions, no paid API keys required.
+DukaanSaathi is a voice-first AI shop assistant designed for Indian shopkeepers (_dukaandars_). Manage your inventory, record sales, and get business insights — all through natural voice commands across **13 Indian languages** (Hindi, English India, Hinglish, Bengali, Tamil, Telugu, Marathi, Gujarati, Punjabi, Kannada, Malayalam, Odia, and Bhojpuri) using **self-hosted Whisper AI** or browser speech recognition. No paid external AI keys required.
 
 ---
 
 ## ✨ Features
 
-- 🎙️ **Voice Commands** — Speak naturally in Hindi, Hinglish, or English to record sales, check stock, and get summaries
-- 📊 **Smart Dashboard** — Real-time overview of today's sales, transactions, profit, and low-stock alerts
-- 📦 **Inventory Management** — Track products, quantities, prices, and get low-stock warnings
-- 💰 **Sales Tracking** — Record sales with customer details, multiple items, and payment methods
-- 📈 **Reports** — Daily sales summaries, profit estimates, and product-wise breakdowns
-- 👥 **Customer Records** — Maintain customer information linked to transactions
+- 🎙️ **Voice Commands & Self-Hosted Whisper STT** — Speak naturally with automatic silence detection (`faster-whisper` CPU INT8 or 1-tap instant Browser Speech) to record sales, add stock, create products, check stock, and get daily summaries
+- 🌐 **13 Indian Languages** — Full multilingual UI, automatic language detection, product aliases, and spoken replies across Hindi, English, Hinglish, বাংলা, தமிழ், తెలుగు, मराठी, ગુજરાતી, ਪੰਜਾਬੀ, ಕನ್ನಡ, മലയാളം, ଓଡ଼ିଆ, and भोजपुरी
+- 📊 **Smart Dashboard** — Real-time overview of today's sales, transactions, estimated gross profit, and low-stock alerts
+- 📦 **Voice + Manual Inventory Management** — Add stock, create new products with duplicate guards, track stock movement history, and export CSV
+- 💰 **Sales Tracking & Auto-Pricing** — Auto-calculates amounts for known products (`20kg sugar`, `20l oil`), supports inline editing before confirming, and maintains customer totals
+- 📈 **Reports & Analytics** — 7-day sales trends, top-selling products, and payment method breakdowns
 
 ---
 
 ## 📸 Screenshots
 
-> _Screenshots coming soon!_
+### Dashboard Overview
+![DukaanSaathi Dashboard](docs/screenshots/dashboard.png)
+
+### Voice Assistant (Self-Hosted Whisper AI + Instant Browser Speech)
+![Voice Assistant](docs/screenshots/voice-assistant.jpg)
+
+### Voice Inventory Stock Addition Confirmation
+![Voice Stock Addition Confirmation](docs/screenshots/voice-stock-confirmation.png)
+
+### Sales & Inventory Management
+| Sales History | Inventory & Stock Movements |
+|:---:|:---:|
+| ![Sales](docs/screenshots/sales.png) | ![Inventory](docs/screenshots/inventory.png) |
+
+### Reports, Customers & 13-Language Settings
+| Reports & Profit Analytics | Customer Records |
+|:---:|:---:|
+| ![Reports](docs/screenshots/reports.png) | ![Customers](docs/screenshots/customers.png) |
+
+![13-Language Settings & Independent Voice Reply](docs/screenshots/settings-languages.png)
 
 ---
 
 ## 🛠️ Tech Stack
 
-| Layer       | Technology                          |
-|-------------|-------------------------------------|
-| Frontend    | React 18 + TypeScript + Vite        |
-| UI          | Tailwind CSS                        |
-| Backend     | Python 3.11 + FastAPI               |
-| Database    | SQLite (via SQLAlchemy)             |
-| Voice       | Web Speech API (browser-native)     |
-| Proxy       | Nginx (in Docker)                   |
-| Container   | Docker + Docker Compose             |
+| Layer       | Technology                                         |
+|-------------|----------------------------------------------------|
+| Frontend    | React 18 + TypeScript + Vite + i18next             |
+| UI          | Tailwind CSS                                       |
+| Backend     | Python 3.11 + FastAPI                              |
+| Database    | SQLite (via SQLAlchemy)                            |
+| Voice STT   | Self-hosted `faster-whisper` (CPU INT8) + Web Speech |
+| Proxy       | Nginx (Docker) / Vercel (`vercel.json`)            |
+| Container   | Docker + Docker Compose / Render (`render.yaml`)   |
 
 ---
 
 ## 🚀 Quick Start
 
 ```bash
-git clone <repo-url>
-cd dukaansaathi
+git clone https://github.com/iamayushraj/DukaanSaathi.git
+cd DukaanSaathi
 docker compose up --build
 ```
 
