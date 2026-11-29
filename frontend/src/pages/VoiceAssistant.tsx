@@ -33,17 +33,15 @@ import { formatCurrency, formatQuantity, toNumber } from '../utils';
 import {
   ACTIVE_LANGUAGES,
   getLanguageConfig,
-  isSpeechRecognitionLang,
+  isAppLanguage,
   isVoiceResponseLanguage,
   normalizeLanguageCode,
-  type SpeechRecognitionLang,
+  type AppLanguage,
   type VoiceResponseLanguage,
 } from '../i18n/languages';
 import {
   changeVoiceResponseLanguage,
-  getStoredVoiceInputLang,
   getStoredVoiceLanguage,
-  saveVoiceInputLang,
   VOICE_LANG_EVENT,
 } from '../i18n';
 import { getLocalizedProductName, getLocalizedUnit } from '../utils/productDisplay';
@@ -81,24 +79,25 @@ export default function VoiceAssistant() {
   const langConfig = getLanguageConfig(currentLang);
 
   const [whisperStatus, setWhisperStatus] = useState<WhisperStatusResponse | null>(null);
-  const [whisperLanguageHint, setWhisperLanguageHint] = useState<string>('auto');
+  const [voiceInputChoice, setVoiceInputChoice] = useState<'auto' | AppLanguage>(() => {
+    try {
+      const saved = localStorage.getItem('dukaansaathi_voice_input_choice');
+      if (saved === 'auto') return 'auto';
+      if (isAppLanguage(saved)) return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return 'auto';
+  });
 
-  const [voiceInputLang, setVoiceInputLang] = useState<SpeechRecognitionLang>(
-    () => getStoredVoiceInputLang() ?? langConfig.speechLang,
-  );
+  const resolvedSpeechLang =
+    voiceInputChoice === 'auto'
+      ? langConfig.speechLang
+      : getLanguageConfig(voiceInputChoice).speechLang;
+
   const [voiceReplyLang, setVoiceReplyLang] = useState<VoiceResponseLanguage>(() =>
     getStoredVoiceLanguage(),
   );
-  const prevAppLangRef = useRef(currentLang);
-
-  useEffect(() => {
-    if (prevAppLangRef.current !== currentLang) {
-      prevAppLangRef.current = currentLang;
-      const nextSpeech = getLanguageConfig(currentLang).speechLang;
-      setVoiceInputLang(nextSpeech);
-      saveVoiceInputLang(nextSpeech);
-    }
-  }, [currentLang]);
 
   useEffect(() => {
     let active = true;
@@ -135,10 +134,14 @@ export default function VoiceAssistant() {
     };
   }, []);
 
-  const handleVoiceInputChange = (lang: SpeechRecognitionLang) => {
+  const handleVoiceInputChoiceChange = (choice: 'auto' | AppLanguage) => {
     if (isListening || whisperRecording || whisperTranscribing) return;
-    setVoiceInputLang(lang);
-    saveVoiceInputLang(lang);
+    setVoiceInputChoice(choice);
+    try {
+      localStorage.setItem('dukaansaathi_voice_input_choice', choice);
+    } catch {
+      // Ignore storage errors
+    }
   };
 
   const handleVoiceReplyChange = async (lang: VoiceResponseLanguage) => {
@@ -167,7 +170,7 @@ export default function VoiceAssistant() {
     startListening,
     stopListening,
     resetTranscript,
-  } = useSpeechRecognition(voiceInputLang);
+  } = useSpeechRecognition(resolvedSpeechLang);
 
   const canUseWhisper = Boolean(whisperStatus?.available && whisperMicSupported);
   const [sttMode, setSttMode] = useState<'whisper' | 'browser'>(() => {
@@ -338,7 +341,7 @@ export default function VoiceAssistant() {
       setPendingTranscript(null);
       setPendingAlternatives([]);
       resetRecorder();
-      void startWhisperRecording(whisperLanguageHint);
+      void startWhisperRecording(voiceInputChoice);
       return;
     }
 
@@ -354,7 +357,7 @@ export default function VoiceAssistant() {
     setPendingTranscript(null);
     setPendingAlternatives([]);
     resetTranscript();
-    startListening(voiceInputLang);
+    startListening(resolvedSpeechLang);
   };
 
   const handleConfirmSale = async (edited?: EditedSaleDetails) => {
@@ -672,7 +675,7 @@ export default function VoiceAssistant() {
 
           {/* Language & Voice Controls (independent of UI language) */}
           <div className="flex flex-wrap items-center justify-center gap-2">
-            {/* Voice Input Selector: Whisper Auto-Detect + all supported Indian languages */}
+            {/* Voice Input Selector: Auto-detect + all 13 Indian languages */}
             <div
               className="inline-flex items-center gap-1.5 bg-[#F8F7F2] px-3 py-1.5 rounded-full border border-stone-200 text-xs"
               role="group"
@@ -682,41 +685,26 @@ export default function VoiceAssistant() {
               <span className="text-[11px] font-medium text-stone-500 hidden sm:inline">
                 {t('voice.voiceInputLabel')}:
               </span>
-              {useWhisper ? (
-                <select
-                  value={whisperLanguageHint}
-                  disabled={isAnyListening || whisperTranscribing}
-                  onChange={(e) => setWhisperLanguageHint(e.target.value)}
-                  aria-label={t('voice.voiceInputLabel')}
-                  className="bg-transparent outline-none text-xs font-semibold text-[#1A2421] cursor-pointer disabled:opacity-60"
-                >
-                  <option value="auto">{t('voice.voiceInputAuto')}</option>
-                  {ACTIVE_LANGUAGES.map((lang) => (
-                    <option key={lang.code} value={lang.code}>
-                      {lang.nativeName}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <select
-                  value={voiceInputLang}
-                  disabled={isAnyListening || whisperTranscribing}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (isSpeechRecognitionLang(val)) {
-                      handleVoiceInputChange(val);
-                    }
-                  }}
-                  aria-label={t('voice.voiceInputLabel')}
-                  className="bg-transparent outline-none text-xs font-semibold text-[#1A2421] cursor-pointer disabled:opacity-60"
-                >
-                  {ACTIVE_LANGUAGES.filter((l) => l.code !== 'bho').map((lang) => (
-                    <option key={lang.code} value={lang.speechLang}>
-                      {lang.nativeName} ({lang.speechLang})
-                    </option>
-                  ))}
-                </select>
-              )}
+              <select
+                value={voiceInputChoice}
+                disabled={isAnyListening || whisperTranscribing}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === 'auto' || isAppLanguage(val)) {
+                    handleVoiceInputChoiceChange(val);
+                  }
+                }}
+                aria-label={t('voice.voiceInputLabel')}
+                className="bg-transparent outline-none text-xs font-semibold text-[#1A2421] cursor-pointer disabled:opacity-60"
+              >
+                <option value="auto">{t('voice.voiceInputAuto')}</option>
+                {ACTIVE_LANGUAGES.map((lang) => (
+                  <option key={lang.code} value={lang.code}>
+                    {lang.nativeName}
+                    {!useWhisper ? ` (${lang.speechLang})` : ''}
+                  </option>
+                ))}
+              </select>
             </div>
 
             {/* Compact Voice Reply Selector (all 13 languages + Auto) */}
@@ -782,7 +770,7 @@ export default function VoiceAssistant() {
             )}
           </div>
 
-          {!useWhisper && voiceInputLang === 'en-IN' && micSupported && (
+          {!useWhisper && resolvedSpeechLang === 'en-IN' && micSupported && (
             <p className="text-[11px] text-stone-500 max-w-md">{t('language.hinglishHint')}</p>
           )}
 
