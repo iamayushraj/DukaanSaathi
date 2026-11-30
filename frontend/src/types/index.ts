@@ -142,6 +142,15 @@ export interface VoiceParsedItem {
   unit_price: Numeric | null;
 }
 
+export interface InventoryPreviewItem {
+  product_id: number | null;
+  product_name: string;
+  current_stock: number | null;
+  quantity_added: number | null;
+  new_stock: number | null;
+  unit: string;
+}
+
 export interface InventoryPreview {
   product_id: number | null;
   product_name: string;
@@ -153,6 +162,7 @@ export interface InventoryPreview {
   total_purchase_amount?: number | null;
   supplier_name?: string | null;
   purchase_date?: string | null;
+  items?: InventoryPreviewItem[];
 }
 
 export interface DuplicateProductInfo {

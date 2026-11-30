@@ -725,6 +725,44 @@ with TestClient(app) as client:
     r = client.post("/api/inventory/stock-in/confirm", json={"product_id": 99999, "quantity": "10"})
     check("POST /api/inventory/stock-in/confirm (missing product -> 404)", r, 404)
 
+    # Multi-item ADD_STOCK ("Inventory mein 2 kilo cheeni aur 5 kilo aata aaya.") without false ₹2 cost
+    r_multi_parse = client.post(
+        "/api/inventory/parse",
+        json={"transcript": "Inventory mein 2 kilo cheeni aur 5 kilo aata aaya."},
+    )
+    check("POST /api/inventory/parse (multi-item ADD_STOCK)", r_multi_parse)
+    mvr = r_multi_parse.json()
+    assert mvr["intent"] == "ADD_STOCK"
+    assert mvr["needs_confirmation"] is True
+    assert mvr["inventory_preview"]["total_purchase_amount"] is None, f"Unexpected cost: {mvr['inventory_preview']}"
+    multi_items = mvr["inventory_preview"]["items"]
+    assert len(multi_items) == 2
+    assert {i["product_name"] for i in multi_items} == {"Sugar", "Wheat Flour"}
+
+    r_batch = client.post(
+        "/api/inventory/stock-in/confirm-batch",
+        json={
+            "items": [
+                {"product_id": it["product_id"], "quantity": str(it["quantity_added"]), "unit": it["unit"]}
+                for it in multi_items
+            ],
+            "idempotency_key": "batch-multi-stock-1",
+        },
+    )
+    check("POST /api/inventory/stock-in/confirm-batch", r_batch, 201)
+    assert len(r_batch.json()) == 2
+    r_batch_dup = client.post(
+        "/api/inventory/stock-in/confirm-batch",
+        json={
+            "items": [
+                {"product_id": it["product_id"], "quantity": str(it["quantity_added"]), "unit": it["unit"]}
+                for it in multi_items
+            ],
+            "idempotency_key": "batch-multi-stock-1",
+        },
+    )
+    check("POST /api/inventory/stock-in/confirm-batch (duplicate -> 409)", r_batch_dup, 409)
+
     print("\n=== Security, Validation, Customer Stats & Payment Breakdown ===")
     # Negative quantity / selling_price rejected with 422
     r = client.post(

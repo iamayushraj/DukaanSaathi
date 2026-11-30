@@ -233,6 +233,11 @@ class StockInConfirmRequest(BaseModel):
     idempotency_key: Optional[str] = None
 
 
+class BatchStockInConfirmRequest(BaseModel):
+    items: List[StockInConfirmRequest] = Field(..., min_length=1, max_length=100)
+    idempotency_key: Optional[str] = None
+
+
 class CreateProductConfirmRequest(BaseModel):
     name: str = Field(..., min_length=1)
     category: Optional[str] = "General"

@@ -315,13 +315,16 @@ def _extract_payment_method(text: str) -> str:
 def _extract_total_amount(text: str) -> Optional[Decimal]:
     """Extract total/amount from text (digits or spoken number words across all 13 languages)."""
     total_labels = r"(?:total|टोटल|कुल|एकूण|মোট|மொத்தம்|మొత్తం|કુલ|ਕੁੱਲ|ಒಟ್ಟು|ആകെ|ମୋଟ)"
-    for_labels = r"(?:for|mein|में|में|ला|তে|க்கு|కు|కి|માં|ਵਿੱਚ|ಗೆ|യ്ക്ക്|ରେ)"
+    for_labels = r"(?:for|mein|में|ला|তে|க்கு|కు|కి|માં|ਵਿੱਚ|ಗೆ|യ്ക്ക്|ରେ)"
+    unit_alts = "|".join(sorted(UNIT_MAP.keys(), key=len, reverse=True))
+    not_followed_by_unit = rf"(?!\s*(?:{unit_alts})(?![{BOUNDARY_CHARS}]))"
     patterns = [
-        rf"{total_labels}\s+(?:amount\s+)?(?:rs\.?\s*|₹\s*)?(\d+(?:\.\d+)?)",
+        rf"{total_labels}\s+(?:amount\s+)?(?:rs\.?\s*|₹\s*)?(\d+(?:\.\d+)?){not_followed_by_unit}",
         rf"(?:rs\.?\s*|₹\s*)(\d+(?:\.\d+)?)\s*{RUPEE_WORDS}?",
         rf"(\d+(?:\.\d+)?)\s*{RUPEE_WORDS}",
-        rf"{for_labels}\s+(?:rs\.?\s*|₹\s*)?(\d+(?:\.\d+)?)\s*{RUPEE_WORDS}?",
-        rf"{total_labels}\s*[:=]?\s*(\d+(?:\.\d+)?)",
+        rf"{for_labels}\s+(?:rs\.?\s*|₹\s*)(\d+(?:\.\d+)?)\s*{RUPEE_WORDS}?",
+        rf"{for_labels}\s+(\d+(?:\.\d+)?)\s*{RUPEE_WORDS}",
+        rf"{total_labels}\s*[:=]?\s*(\d+(?:\.\d+)?){not_followed_by_unit}",
     ]
     for pat in patterns:
         m = re.search(pat, text, re.IGNORECASE)
@@ -370,21 +373,25 @@ def _extract_items(text: str, db: Session, allow_unknown_pattern2: bool = False)
     num_pat = rf"(?:\d+(?:\.\d+)?|(?<![{BOUNDARY_CHARS}])(?:{num_alts})(?![{BOUNDARY_CHARS}]))"
     # Allow compact "20kg" or "20l" without a space after digits, while preventing matching inside words like "oil"
     unit_pat = rf"(?<![{LETTER_CHARS}])(?:{unit_alts})(?![{BOUNDARY_CHARS}])"
-    prod_word = rf"(?!(?:{stop_alts})(?![{BOUNDARY_CHARS}]))[{WORD_CHARS}]+"
+    prod_word = rf"(?<![{BOUNDARY_CHARS}])(?!(?:{stop_alts})(?![{BOUNDARY_CHARS}]))[{WORD_CHARS}]+"
     prod_pat = rf"{prod_word}(?:\s+{prod_word})?"
 
     found_keys: set[tuple] = set()
+    consumed_spans: list[tuple[int, int]] = []
 
-    def _add_item(raw_name: str, qty: Decimal, unit: str, require_db_match: bool = False, strip_leading: bool = False):
+    def _overlaps_consumed(start: int, end: int) -> bool:
+        return any(not (end <= cs or start >= ce) for cs, ce in consumed_spans)
+
+    def _add_item(raw_name: str, qty: Decimal, unit: str, require_db_match: bool = False, strip_leading: bool = False) -> bool:
         cleaned = _clean_product_phrase(raw_name, strip_leading=strip_leading)
         if not cleaned:
-            return
+            return False
         product = match_product(cleaned, db)
         if require_db_match and product is None:
-            return
+            return False
         dedup_key = ("id", product.id) if product else ("raw", cleaned.lower())
         if dedup_key in found_keys:
-            return
+            return False
         found_keys.add(dedup_key)
         items.append({
             "product_name": product.name if product else (cleaned.title() if cleaned.isascii() else cleaned),
@@ -394,6 +401,7 @@ def _extract_items(text: str, db: Session, allow_unknown_pattern2: bool = False)
             "available_stock": float(product.quantity) if product else None,
             "unit_price": float(product.selling_price) if product else None,
         })
+        return True
 
     # Pattern 1: "NUM UNIT [of|ka|ki|ke|...] PRODUCT"
     conn_words = r"(?:of|ka|ki|ke|का|की|के|चे|चा|ची|এর|র|ਦਾ|ਦੀ|ਦੇ|ના|ની|નું|નો)"
@@ -403,24 +411,30 @@ def _extract_items(text: str, db: Session, allow_unknown_pattern2: bool = False)
     ):
         qty = _parse_number(m.group(1))
         unit = _normalise_unit(m.group(2))
-        if qty is not None:
-            _add_item(m.group(3), qty, unit)
+        if qty is not None and _add_item(m.group(3), qty, unit):
+            consumed_spans.append((m.start(), m.end()))
 
     # Pattern 2: "PRODUCT [ke|ka|ki|...] NUM UNIT"
     for m in re.finditer(
         rf"({prod_pat})\s+(?:{conn_words}\s+)?({num_pat})\s*({unit_pat})",
         lower,
     ):
+        if _overlaps_consumed(m.start(), m.end()):
+            continue
         qty = _parse_number(m.group(2))
         unit = _normalise_unit(m.group(3))
-        if qty is not None:
-            _add_item(m.group(1), qty, unit, require_db_match=not allow_unknown_pattern2, strip_leading=True)
+        if qty is not None and _add_item(
+            m.group(1), qty, unit, require_db_match=not allow_unknown_pattern2, strip_leading=True
+        ):
+            consumed_spans.append((m.start(), m.end()))
 
     # Pattern 3: fallback "NUM PRODUCT" without explicit unit (only for known DB products)
     for m in re.finditer(
         rf"({num_pat})\s+({prod_pat})",
         lower,
     ):
+        if _overlaps_consumed(m.start(), m.end()):
+            continue
         qty = _parse_number(m.group(1))
         raw_prod = m.group(2).strip()
         if qty is not None:
@@ -628,23 +642,46 @@ def _extract_purchase_costs(text: str, qty: Optional[Decimal]) -> tuple[Optional
 
 
 def _extract_add_stock_details(text: str, db: Session) -> dict:
-    """Extract ADD_STOCK preview fields from voice transcript."""
+    """Extract single or multi-item ADD_STOCK preview fields from voice transcript."""
     items = _extract_items(text, db, allow_unknown_pattern2=True)
 
-    product_id: Optional[int] = None
-    product_name: str = ""
-    current_stock: Optional[float] = None
-    qty: Optional[Decimal] = None
-    unit: str = ""
+    inv_items: list[dict] = []
+    missing_fields: list[str] = []
+    warnings: list[str] = []
 
     if items:
-        item = items[0]
-        product_id = item["product_id"]
-        product_name = item["product_name"]
-        current_stock = item["available_stock"]
-        qty = Decimal(str(item["quantity"]))
-        unit = item["unit"]
+        for item in items:
+            item_qty = Decimal(str(item["quantity"]))
+            curr = item["available_stock"]
+            item_new = (
+                float((Decimal(str(curr)) + item_qty).quantize(Decimal("0.01")))
+                if curr is not None
+                else None
+            )
+            inv_items.append({
+                "product_id": item["product_id"],
+                "product_name": item["product_name"],
+                "current_stock": curr,
+                "quantity_added": float(item_qty),
+                "new_stock": item_new,
+                "unit": item["unit"],
+            })
+            if item["product_id"] is None:
+                warnings.append(f"Product not found: {item['product_name']}")
+        first = inv_items[0]
+        product_id = first["product_id"]
+        product_name = first["product_name"]
+        current_stock = first["current_stock"]
+        qty: Optional[Decimal] = Decimal(str(first["quantity_added"]))
+        unit = first["unit"]
+        new_stock = first["new_stock"]
     else:
+        product_id = None
+        product_name = ""
+        current_stock = None
+        qty = None
+        unit = ""
+        new_stock = None
         # Try finding product even when quantity/unit is missing
         cleaned = re.sub(rf"[^{BOUNDARY_CHARS}\s]", " ", text.lower())
         tokens = [
@@ -662,23 +699,17 @@ def _extract_add_stock_details(text: str, db: Session) -> dict:
             else:
                 product_name = candidate.title() if candidate.isascii() else candidate
                 unit = "units"
+        if not product_name:
+            missing_fields.append("product")
+        if qty is None or qty <= 0:
+            missing_fields.append("quantity")
+        if product_name and product_id is None:
+            warnings.append(f"Product not found: {product_name}")
 
-    purchase_price, total_purchase_amount = _extract_purchase_costs(text, qty)
+    # Only compute per-unit * qty automatically when adding 1 item
+    cost_qty = qty if len(inv_items) == 1 else None
+    purchase_price, total_purchase_amount = _extract_purchase_costs(text, cost_qty)
     supplier_name = _extract_supplier_name(text)
-
-    new_stock: Optional[float] = None
-    if current_stock is not None and qty is not None:
-        new_stock = float((Decimal(str(current_stock)) + qty).quantize(Decimal("0.01")))
-
-    missing_fields: list[str] = []
-    warnings: list[str] = []
-
-    if not product_name:
-        missing_fields.append("product")
-    if qty is None or qty <= 0:
-        missing_fields.append("quantity")
-    if product_name and product_id is None:
-        warnings.append(f"Product not found: {product_name}")
 
     inventory_preview = {
         "product_id": product_id,
@@ -691,6 +722,7 @@ def _extract_add_stock_details(text: str, db: Session) -> dict:
         "total_purchase_amount": float(total_purchase_amount) if total_purchase_amount is not None else None,
         "supplier_name": supplier_name,
         "purchase_date": datetime.utcnow().date().isoformat(),
+        "items": inv_items,
     }
 
     return {
@@ -905,6 +937,24 @@ def _format_messages_by_lang(
 
     if intent == "ADD_STOCK":
         inv = inventory_preview or {}
+        inv_items = inv.get("items") or []
+        if len(inv_items) > 1:
+            parts_str = meta["join"].join(
+                f"{_format_qty(it['quantity_added'])} {_u_label(it.get('unit') or '')} {_p_label(it.get('product_name') or '')}"
+                for it in inv_items
+            )
+            if warnings:
+                msg = tpl["sale_warnings"].format(cust="", parts=parts_str, warnings="; ".join(warnings))
+                tts = tpl["sale_warnings_tts"].format(cust="", parts=parts_str)
+                return msg, tts
+            if lang_key == "hi":
+                msg = f"{parts_str} स्टॉक में जोड़ें। कृपया पुष्टि करें।"
+            elif lang_key == "hing":
+                msg = f"{parts_str} stock mein add karein. Confirm karein?"
+            else:
+                msg = f"Add {parts_str} to inventory. Please confirm."
+            return msg, msg
+
         pname = inv.get("product_name") or product_name
         pid = inv.get("product_id")
         qty_added = inv.get("quantity_added")
@@ -1036,6 +1086,12 @@ def parse_voice_command(
             missing_fields=missing_fields,
             inventory_preview=inv_preview,
         )
+        inv_items = inv_preview.get("items") or []
+        has_valid_items = (
+            all(it.get("product_id") is not None and (it.get("quantity_added") or 0) > 0 for it in inv_items)
+            if inv_items
+            else (inv_preview.get("product_id") is not None and inv_preview.get("quantity_added") is not None)
+        )
         return {
             "intent": "ADD_STOCK",
             "customer_name": None,
@@ -1055,8 +1111,7 @@ def parse_voice_command(
             "needs_confirmation": (
                 len(warnings) == 0
                 and len(missing_fields) == 0
-                and inv_preview.get("product_id") is not None
-                and inv_preview.get("quantity_added") is not None
+                and has_valid_items
             ),
             "inventory_preview": inv_preview,
         }

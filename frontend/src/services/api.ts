@@ -142,6 +142,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+  confirmStockInBatch: (items: StockInConfirmRequest[], idempotencyKey?: string) =>
+    request<StockInConfirmResponse[]>('/api/inventory/stock-in/confirm-batch', {
+      method: 'POST',
+      body: JSON.stringify({
+        items,
+        ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+      }),
+    }),
   confirmNewProduct: (data: CreateProductConfirmRequest) =>
     request<Product>('/api/inventory/products/confirm', {
       method: 'POST',

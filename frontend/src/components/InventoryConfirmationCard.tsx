@@ -6,6 +6,7 @@ import {
   PackagePlus,
   Pencil,
   PlusCircle,
+  Trash2,
   Volume2,
   X,
 } from 'lucide-react';
@@ -31,10 +32,19 @@ interface InventoryConfirmationCardProps {
   newProductPreview?: NewProductPreview | null;
   missingFields?: string[];
   onConfirmAddStock: (data: StockInConfirmRequest) => void;
+  onConfirmAddStockBatch?: (items: StockInConfirmRequest[]) => void;
   onConfirmCreateProduct: (data: CreateProductConfirmRequest) => void;
   onCancel: () => void;
   confirming: boolean;
   onReplay?: () => void;
+}
+
+interface EditableAddRow {
+  product_id: number | null;
+  product_name: string;
+  current_stock: number;
+  unit: string;
+  qtyAdded: string;
 }
 
 function parseOptionalNumber(raw: string): number | null {
@@ -50,6 +60,7 @@ export default function InventoryConfirmationCard({
   newProductPreview,
   missingFields = [],
   onConfirmAddStock,
+  onConfirmAddStockBatch,
   onConfirmCreateProduct,
   onCancel,
   confirming,
@@ -58,6 +69,36 @@ export default function InventoryConfirmationCard({
   const { t } = useTranslation();
 
   const [activeMode, setActiveMode] = useState<'ADD_STOCK' | 'CREATE_PRODUCT'>(mode);
+
+  const initialRows: EditableAddRow[] =
+    inventoryPreview?.items && inventoryPreview.items.length > 0
+      ? inventoryPreview.items.map((it) => ({
+          product_id: it.product_id,
+          product_name: it.product_name,
+          current_stock: it.current_stock ?? 0,
+          unit: it.unit || 'kg',
+          qtyAdded:
+            it.quantity_added !== null && it.quantity_added !== undefined
+              ? String(it.quantity_added)
+              : '',
+        }))
+      : inventoryPreview
+        ? [
+            {
+              product_id: inventoryPreview.product_id,
+              product_name: inventoryPreview.product_name,
+              current_stock: inventoryPreview.current_stock ?? 0,
+              unit: inventoryPreview.unit || 'kg',
+              qtyAdded:
+                inventoryPreview.quantity_added !== null &&
+                inventoryPreview.quantity_added !== undefined
+                  ? String(inventoryPreview.quantity_added)
+                  : '',
+            },
+          ]
+        : [];
+
+  const [addRows, setAddRows] = useState<EditableAddRow[]>(initialRows);
 
   const hasMissingCreateField =
     mode === 'CREATE_PRODUCT' &&
@@ -72,27 +113,11 @@ export default function InventoryConfirmationCard({
   const hasMissingAddField =
     mode === 'ADD_STOCK' &&
     (missingFields.length > 0 ||
-      inventoryPreview?.quantity_added === null ||
-      inventoryPreview?.quantity_added === undefined);
+      addRows.length === 0 ||
+      addRows.some((r) => !r.qtyAdded.trim() || parseOptionalNumber(r.qtyAdded) === null));
 
   const [isEditing, setIsEditing] = useState(hasMissingCreateField || hasMissingAddField);
 
-  // ADD_STOCK editable state
-  const [addProductId, setAddProductId] = useState<number | null>(
-    inventoryPreview?.product_id ?? null,
-  );
-  const [addProductName, setAddProductName] = useState<string>(
-    inventoryPreview?.product_name ?? '',
-  );
-  const [addCurrentStock, setAddCurrentStock] = useState<number>(
-    inventoryPreview?.current_stock ?? 0,
-  );
-  const [addUnit, setAddUnit] = useState<string>(inventoryPreview?.unit ?? 'kg');
-  const [editQtyAdded, setEditQtyAdded] = useState<string>(
-    inventoryPreview?.quantity_added !== null && inventoryPreview?.quantity_added !== undefined
-      ? String(inventoryPreview.quantity_added)
-      : '',
-  );
   const [editPurchasePrice, setEditPurchasePrice] = useState<string>(
     inventoryPreview?.purchase_price !== null && inventoryPreview?.purchase_price !== undefined
       ? String(inventoryPreview.purchase_price)
@@ -139,11 +164,15 @@ export default function InventoryConfirmationCard({
 
   const handleSwitchToExistingStock = () => {
     if (!duplicateProduct) return;
-    setAddProductId(duplicateProduct.id);
-    setAddProductName(duplicateProduct.name);
-    setAddCurrentStock(duplicateProduct.quantity);
-    setAddUnit(duplicateProduct.unit);
-    setEditQtyAdded(newQuantity || '1');
+    setAddRows([
+      {
+        product_id: duplicateProduct.id,
+        product_name: duplicateProduct.name,
+        current_stock: duplicateProduct.quantity,
+        unit: duplicateProduct.unit,
+        qtyAdded: newQuantity || '1',
+      },
+    ]);
     setEditPurchasePrice(newPurchasePrice);
     setEditTotalCost('');
     setEditSupplier('');
@@ -151,13 +180,24 @@ export default function InventoryConfirmationCard({
     setIsEditing(false);
   };
 
-  const parsedQtyAdded = parseOptionalNumber(editQtyAdded);
+  const primaryRow = addRows[0];
+  const addProductId = primaryRow?.product_id ?? null;
+  const addProductName = primaryRow?.product_name ?? '';
+  const addCurrentStock = primaryRow?.current_stock ?? 0;
+  const addUnit = primaryRow?.unit ?? 'kg';
+  const parsedQtyAdded = primaryRow ? parseOptionalNumber(primaryRow.qtyAdded) : null;
   const computedNewStock =
     parsedQtyAdded !== null ? Math.round((addCurrentStock + parsedQtyAdded) * 100) / 100 : null;
   const parsedAddPurchasePrice = parseOptionalNumber(editPurchasePrice);
   const parsedAddTotalCost = parseOptionalNumber(editTotalCost);
 
-  const addInvalid = addProductId === null || parsedQtyAdded === null || parsedQtyAdded <= 0;
+  const hasUnknownAddItem = addRows.some((r) => r.product_id === null);
+  const addInvalid =
+    addRows.length === 0 ||
+    addRows.some((r) => {
+      const q = parseOptionalNumber(r.qtyAdded);
+      return r.product_id === null || q === null || q <= 0;
+    });
 
   const parsedNewQty = parseOptionalNumber(newQuantity);
   const parsedNewSelling = parseOptionalNumber(newSellingPrice);
@@ -196,7 +236,20 @@ export default function InventoryConfirmationCard({
 
   const handleConfirm = () => {
     if (activeMode === 'ADD_STOCK') {
-      if (addInvalid || addProductId === null || parsedQtyAdded === null) return;
+      if (addInvalid) return;
+      if (addRows.length > 1 && onConfirmAddStockBatch) {
+        const batch: StockInConfirmRequest[] = addRows.map((row, idx) => ({
+          product_id: row.product_id as number,
+          quantity: parseOptionalNumber(row.qtyAdded) as number,
+          unit: row.unit,
+          purchase_price: null,
+          total_purchase_amount: idx === 0 ? parsedAddTotalCost : null,
+          supplier_name: editSupplier.trim() || null,
+        }));
+        onConfirmAddStockBatch(batch);
+        return;
+      }
+      if (addProductId === null || parsedQtyAdded === null) return;
       onConfirmAddStock({
         product_id: addProductId,
         quantity: parsedQtyAdded,
@@ -263,68 +316,144 @@ export default function InventoryConfirmationCard({
       {/* ADD_STOCK Body */}
       {activeMode === 'ADD_STOCK' && (
         <div className="space-y-3">
-          {addProductId === null && (
+          {hasUnknownAddItem && (
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-start gap-2.5 text-xs text-amber-900">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <span>{t('inventoryConfirmation.productNotFound')}</span>
             </div>
           )}
 
-          {/* Product Name */}
-          <div className="bg-[#F8F7F2] rounded-xl p-3.5 border border-stone-200/70">
-            <p className="text-[11px] font-medium text-stone-500 uppercase tracking-wide">
-              {t('inventoryConfirmation.productName')}
-            </p>
-            <p className="text-base font-bold text-[#1A2421] mt-0.5">
-              {localizedAddName || '—'}
-              {showCanonicalAdd && (
-                <span className="ml-1.5 text-xs font-medium text-stone-500">
-                  ({addProductName})
-                </span>
-              )}
-            </p>
-          </div>
-
-          {/* Stock Comparison Strip */}
-          <div className="grid grid-cols-3 gap-2.5">
-            <div className="bg-[#F8F7F2] rounded-xl p-3 border border-stone-200/60">
-              <p className="text-[11px] text-stone-500">{t('inventoryConfirmation.currentStock')}</p>
-              <p className="text-sm font-bold text-[#1A2421] mt-0.5">
-                {formatQuantity(addCurrentStock)} {localizedAddUnit}
-              </p>
+          {addRows.length > 1 ? (
+            <div className="space-y-2">
+              {addRows.map((row, idx) => {
+                const rowQty = parseOptionalNumber(row.qtyAdded);
+                const rowNew =
+                  rowQty !== null ? Math.round((row.current_stock + rowQty) * 100) / 100 : null;
+                const locName = getLocalizedProductName(row.product_name, t);
+                const locUnit = getLocalizedUnit(row.unit, t);
+                return (
+                  <div
+                    key={`${row.product_name}-${idx}`}
+                    className="bg-[#F8F7F2] rounded-xl p-3 border border-stone-200/70 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#1A2421] truncate">
+                        {locName || row.product_name}
+                      </p>
+                      <p className="text-[11px] text-stone-500">
+                        {t('inventoryConfirmation.currentStock')}: {formatQuantity(row.current_stock)} {locUnit}
+                        {rowNew !== null && (
+                          <span className="text-[#0B3B2C] font-semibold">
+                            {' → '}
+                            {formatQuantity(rowNew)} {locUnit}
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {isEditing ? (
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            min="0.01"
+                            step="any"
+                            value={row.qtyAdded}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setAddRows((prev) =>
+                                prev.map((r, rIdx) => (rIdx === idx ? { ...r, qtyAdded: val } : r)),
+                              );
+                            }}
+                            className="w-20 border border-emerald-300 rounded-lg px-2 py-1 text-sm font-bold text-[#1A2421] bg-white outline-none focus:ring-2 focus:ring-[#15803D]"
+                          />
+                          <span className="text-xs text-stone-600">{locUnit}</span>
+                        </div>
+                      ) : (
+                        <span className="text-sm font-bold text-[#15803D] bg-emerald-50 border border-emerald-200/70 px-2.5 py-1 rounded-lg">
+                          +{rowQty !== null ? formatQuantity(rowQty) : '—'} {locUnit}
+                        </span>
+                      )}
+                      {isEditing && addRows.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAddRows((prev) => prev.filter((_, rIdx) => rIdx !== idx))
+                          }
+                          className="p-1.5 rounded-lg text-stone-400 hover:text-red-600 hover:bg-red-50"
+                          title={t('confirmation.removeItem')}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-            <div className="bg-emerald-50/70 rounded-xl p-3 border border-emerald-200/70">
-              <p className="text-[11px] text-[#15803D] font-medium">
-                {t('inventoryConfirmation.quantityAdded')}
-              </p>
-              {isEditing ? (
-                <div className="flex items-center gap-1 mt-0.5">
-                  <input
-                    type="number"
-                    min="0.01"
-                    step="any"
-                    value={editQtyAdded}
-                    placeholder={t('inventoryConfirmation.quantityPlaceholder')}
-                    onChange={(e) => setEditQtyAdded(e.target.value)}
-                    className="w-20 border border-emerald-300 rounded-lg px-2 py-0.5 text-sm font-bold text-[#1A2421] bg-white outline-none focus:ring-2 focus:ring-[#15803D]"
-                  />
-                  <span className="text-xs text-stone-600">{localizedAddUnit}</span>
-                </div>
-              ) : (
-                <p className="text-sm font-bold text-[#15803D] mt-0.5">
-                  +{parsedQtyAdded !== null ? formatQuantity(parsedQtyAdded) : '—'}{' '}
-                  {localizedAddUnit}
+          ) : (
+            <>
+              {/* Product Name */}
+              <div className="bg-[#F8F7F2] rounded-xl p-3.5 border border-stone-200/70">
+                <p className="text-[11px] font-medium text-stone-500 uppercase tracking-wide">
+                  {t('inventoryConfirmation.productName')}
                 </p>
-              )}
-            </div>
-            <div className="bg-[#0B3B2C] text-white rounded-xl p-3">
-              <p className="text-[11px] text-emerald-200">{t('inventoryConfirmation.newStock')}</p>
-              <p className="text-sm font-bold mt-0.5">
-                {computedNewStock !== null ? formatQuantity(computedNewStock) : '—'}{' '}
-                {localizedAddUnit}
-              </p>
-            </div>
-          </div>
+                <p className="text-base font-bold text-[#1A2421] mt-0.5">
+                  {localizedAddName || '—'}
+                  {showCanonicalAdd && (
+                    <span className="ml-1.5 text-xs font-medium text-stone-500">
+                      ({addProductName})
+                    </span>
+                  )}
+                </p>
+              </div>
+
+              {/* Stock Comparison Strip */}
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="bg-[#F8F7F2] rounded-xl p-3 border border-stone-200/60">
+                  <p className="text-[11px] text-stone-500">{t('inventoryConfirmation.currentStock')}</p>
+                  <p className="text-sm font-bold text-[#1A2421] mt-0.5">
+                    {formatQuantity(addCurrentStock)} {localizedAddUnit}
+                  </p>
+                </div>
+                <div className="bg-emerald-50/70 rounded-xl p-3 border border-emerald-200/70">
+                  <p className="text-[11px] text-[#15803D] font-medium">
+                    {t('inventoryConfirmation.quantityAdded')}
+                  </p>
+                  {isEditing ? (
+                    <div className="flex items-center gap-1 mt-0.5">
+                      <input
+                        type="number"
+                        min="0.01"
+                        step="any"
+                        value={primaryRow?.qtyAdded ?? ''}
+                        placeholder={t('inventoryConfirmation.quantityPlaceholder')}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setAddRows((prev) =>
+                            prev.map((r, rIdx) => (rIdx === 0 ? { ...r, qtyAdded: val } : r)),
+                          );
+                        }}
+                        className="w-20 border border-emerald-300 rounded-lg px-2 py-0.5 text-sm font-bold text-[#1A2421] bg-white outline-none focus:ring-2 focus:ring-[#15803D]"
+                      />
+                      <span className="text-xs text-stone-600">{localizedAddUnit}</span>
+                    </div>
+                  ) : (
+                    <p className="text-sm font-bold text-[#15803D] mt-0.5">
+                      +{parsedQtyAdded !== null ? formatQuantity(parsedQtyAdded) : '—'}{' '}
+                      {localizedAddUnit}
+                    </p>
+                  )}
+                </div>
+                <div className="bg-[#0B3B2C] text-white rounded-xl p-3">
+                  <p className="text-[11px] text-emerald-200">{t('inventoryConfirmation.newStock')}</p>
+                  <p className="text-sm font-bold mt-0.5">
+                    {computedNewStock !== null ? formatQuantity(computedNewStock) : '—'}{' '}
+                    {localizedAddUnit}
+                  </p>
+                </div>
+              </div>
+            </>
+          )}
 
           {/* Purchase Cost & Supplier */}
           {isEditing ? (

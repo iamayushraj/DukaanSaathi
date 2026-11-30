@@ -65,6 +65,7 @@ type InventorySuccessInfo =
       oldQty: number | null;
       newQty: number;
       unit: string;
+      summaryItems?: { productName: string; oldQty: number | null; newQty: number; unit: string }[];
     }
   | {
       type: 'create_product';
@@ -480,6 +481,68 @@ export default function VoiceAssistant() {
       });
       setLastSuccessSpeech(successSpeech);
       speak(successSpeech, replyLang);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t('voice.saveInventoryError');
+      setErrorMsg(msg);
+      setState('error');
+    } finally {
+      setConfirming(false);
+    }
+  };
+
+  const handleConfirmStockInBatch = async (items: StockInConfirmRequest[]) => {
+    if (!parsed || confirming || items.length === 0) return;
+    setConfirming(true);
+    setErrorMsg(null);
+
+    try {
+      const results = await api.confirmStockInBatch(items, idempotencyKey || undefined);
+      const previewList = parsed.inventory_preview?.items ?? [];
+
+      const summaryItems = results.map((res, idx) => {
+        const reqItem = items[idx];
+        const prevMatch = previewList.find((p) => p.product_id === reqItem?.product_id);
+        const updatedProd = res.product;
+        const oldQty = prevMatch?.current_stock ?? null;
+        const newQty =
+          updatedProd?.quantity !== undefined
+            ? toNumber(updatedProd.quantity)
+            : oldQty !== null
+              ? Math.round((oldQty + (reqItem?.quantity ?? 0)) * 100) / 100
+              : (reqItem?.quantity ?? 0);
+        return {
+          productName: updatedProd?.name ?? prevMatch?.product_name ?? '',
+          oldQty,
+          newQty,
+          unit: updatedProd?.unit ?? reqItem?.unit ?? prevMatch?.unit ?? '',
+        };
+      });
+
+      const first = summaryItems[0];
+      setInventorySuccess({
+        type: 'stock_in',
+        productName: first?.productName ?? '',
+        oldQty: first?.oldQty ?? null,
+        newQty: first?.newQty ?? 0,
+        unit: first?.unit ?? '',
+        summaryItems,
+      });
+      setState('success');
+
+      const replyLang = normalizeLanguageCode(parsed.reply_language ?? fallbackReplyLang);
+      const replyT = i18n.getFixedT(replyLang);
+      const spokenParts = summaryItems
+        .map((it) =>
+          t('voice.stockInSuccessSpeech', {
+            product: getLocalizedProductName(it.productName, replyT),
+            newQty: formatQuantity(it.newQty),
+            unit: getLocalizedUnit(it.unit, replyT),
+            lng: replyLang,
+          }),
+        )
+        .join(' ');
+      setLastSuccessSpeech(spokenParts);
+      speak(spokenParts, replyLang);
     } catch (err) {
       const msg = err instanceof Error ? err.message : t('voice.saveInventoryError');
       setErrorMsg(msg);
@@ -1056,18 +1119,35 @@ export default function VoiceAssistant() {
           </h3>
           <p className="text-sm font-semibold text-[#0B3B2C] max-w-md mx-auto bg-[#F8F7F2] px-4 py-2.5 rounded-xl border border-stone-200/70">
             {inventorySuccess.type === 'stock_in'
-              ? inventorySuccess.oldQty !== null
-                ? t('voice.stockInSuccessBody', {
-                    product: getLocalizedProductName(inventorySuccess.productName, t),
-                    oldQty: formatQuantity(inventorySuccess.oldQty),
-                    newQty: formatQuantity(inventorySuccess.newQty),
-                    unit: getLocalizedUnit(inventorySuccess.unit, t),
-                  })
-                : t('voice.stockInSuccessSpeech', {
-                    product: getLocalizedProductName(inventorySuccess.productName, t),
-                    newQty: formatQuantity(inventorySuccess.newQty),
-                    unit: getLocalizedUnit(inventorySuccess.unit, t),
-                  })
+              ? inventorySuccess.summaryItems && inventorySuccess.summaryItems.length > 1
+                ? inventorySuccess.summaryItems
+                    .map((it) =>
+                      it.oldQty !== null
+                        ? t('voice.stockInSuccessBody', {
+                            product: getLocalizedProductName(it.productName, t),
+                            oldQty: formatQuantity(it.oldQty),
+                            newQty: formatQuantity(it.newQty),
+                            unit: getLocalizedUnit(it.unit, t),
+                          })
+                        : t('voice.stockInSuccessSpeech', {
+                            product: getLocalizedProductName(it.productName, t),
+                            newQty: formatQuantity(it.newQty),
+                            unit: getLocalizedUnit(it.unit, t),
+                          }),
+                    )
+                    .join(' • ')
+                : inventorySuccess.oldQty !== null
+                  ? t('voice.stockInSuccessBody', {
+                      product: getLocalizedProductName(inventorySuccess.productName, t),
+                      oldQty: formatQuantity(inventorySuccess.oldQty),
+                      newQty: formatQuantity(inventorySuccess.newQty),
+                      unit: getLocalizedUnit(inventorySuccess.unit, t),
+                    })
+                  : t('voice.stockInSuccessSpeech', {
+                      product: getLocalizedProductName(inventorySuccess.productName, t),
+                      newQty: formatQuantity(inventorySuccess.newQty),
+                      unit: getLocalizedUnit(inventorySuccess.unit, t),
+                    })
               : t('voice.createProductSuccessBody', {
                   product: inventorySuccess.productName,
                   qty: formatQuantity(inventorySuccess.qty),
@@ -1172,6 +1252,7 @@ export default function VoiceAssistant() {
                 newProductPreview={parsed.new_product_preview}
                 missingFields={parsed.missing_fields}
                 onConfirmAddStock={handleConfirmStockIn}
+                onConfirmAddStockBatch={handleConfirmStockInBatch}
                 onConfirmCreateProduct={handleConfirmCreateProduct}
                 onCancel={handleReset}
                 confirming={confirming}

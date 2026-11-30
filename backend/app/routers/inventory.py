@@ -13,6 +13,7 @@ from app.database import get_db
 from app.models import Product, ProductAlias, StockMovement
 from app.routers.products import _stock_status
 from app.schemas import (
+    BatchStockInConfirmRequest,
     CreateProductConfirmRequest,
     ProductOut,
     ProductStockDetailOut,
@@ -75,52 +76,62 @@ def parse_new_product(payload: VoiceRequest, db: Session = Depends(get_db)):
     )
 
 
+def _apply_stock_in_item(
+    item: StockInConfirmRequest,
+    idem_key: Optional[str],
+    db: Session,
+) -> tuple[Product, StockMovement]:
+    """Apply a single stock-in update inside an open transaction without committing."""
+    if idem_key:
+        existing = (
+            db.query(StockMovement)
+            .filter(StockMovement.idempotency_key == idem_key)
+            .first()
+        )
+        if existing:
+            raise HTTPException(
+                status_code=409,
+                detail="Stock-in has already been confirmed (duplicate idempotency_key)",
+            )
+
+    product = (
+        db.query(Product)
+        .filter(Product.id == item.product_id)
+        .with_for_update()
+        .first()
+    )
+    if not product:
+        raise HTTPException(status_code=404, detail=f"Product id {item.product_id} not found")
+
+    product.quantity = Decimal(str(product.quantity)) + item.quantity
+    if item.purchase_price is not None:
+        product.purchase_price = item.purchase_price
+
+    supplier_clean = item.supplier_name.strip() if item.supplier_name else None
+    if supplier_clean == "":
+        supplier_clean = None
+
+    movement = StockMovement(
+        product_id=product.id,
+        transaction_type="STOCK_IN",
+        quantity=item.quantity,
+        unit=item.unit.strip() if item.unit and item.unit.strip() else product.unit,
+        purchase_price=item.purchase_price,
+        total_purchase_amount=item.total_purchase_amount,
+        supplier_name=supplier_clean,
+        reference_type="VOICE_STOCK_IN",
+        reference_id=product.id,
+        idempotency_key=idem_key,
+    )
+    db.add(movement)
+    return product, movement
+
+
 @router.post("/stock-in/confirm", response_model=StockInConfirmResponse, status_code=201)
 def confirm_stock_in(payload: StockInConfirmRequest, db: Session = Depends(get_db)):
     """Atomically increase product stock and record a STOCK_IN movement."""
     try:
-        if payload.idempotency_key:
-            existing = (
-                db.query(StockMovement)
-                .filter(StockMovement.idempotency_key == payload.idempotency_key)
-                .first()
-            )
-            if existing:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Stock-in has already been confirmed (duplicate idempotency_key)",
-                )
-
-        product = (
-            db.query(Product)
-            .filter(Product.id == payload.product_id)
-            .with_for_update()
-            .first()
-        )
-        if not product:
-            raise HTTPException(status_code=404, detail=f"Product id {payload.product_id} not found")
-
-        product.quantity = Decimal(str(product.quantity)) + payload.quantity
-        if payload.purchase_price is not None:
-            product.purchase_price = payload.purchase_price
-
-        supplier_clean = payload.supplier_name.strip() if payload.supplier_name else None
-        if supplier_clean == "":
-            supplier_clean = None
-
-        movement = StockMovement(
-            product_id=product.id,
-            transaction_type="STOCK_IN",
-            quantity=payload.quantity,
-            unit=payload.unit.strip() if payload.unit and payload.unit.strip() else product.unit,
-            purchase_price=payload.purchase_price,
-            total_purchase_amount=payload.total_purchase_amount,
-            supplier_name=supplier_clean,
-            reference_type="VOICE_STOCK_IN",
-            reference_id=product.id,
-            idempotency_key=payload.idempotency_key,
-        )
-        db.add(movement)
+        product, movement = _apply_stock_in_item(payload, payload.idempotency_key, db)
         db.commit()
         db.refresh(product)
         db.refresh(movement)
@@ -142,6 +153,43 @@ def confirm_stock_in(payload: StockInConfirmRequest, db: Session = Depends(get_d
         db.rollback()
         logger.exception("Unexpected error confirming stock-in")
         raise HTTPException(status_code=500, detail="Unable to complete stock-in transaction")
+
+
+@router.post("/stock-in/confirm-batch", response_model=list[StockInConfirmResponse], status_code=201)
+def confirm_stock_in_batch(payload: BatchStockInConfirmRequest, db: Session = Depends(get_db)):
+    """Atomically increase stock and record STOCK_IN movements for multiple products at once."""
+    try:
+        applied: list[tuple[Product, StockMovement]] = []
+        base_key = payload.idempotency_key
+        for idx, item in enumerate(payload.items):
+            item_key = f"{base_key}:{idx}" if base_key else item.idempotency_key
+            applied.append(_apply_stock_in_item(item, item_key, db))
+
+        db.commit()
+        results: list[StockInConfirmResponse] = []
+        for product, movement in applied:
+            db.refresh(product)
+            db.refresh(movement)
+            results.append(
+                StockInConfirmResponse(
+                    product=_product_to_out(product),
+                    movement=_movement_to_out(movement, product_name=product.name),
+                )
+            )
+        return results
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Stock-in has already been confirmed (duplicate idempotency_key)",
+        )
+    except Exception:
+        db.rollback()
+        logger.exception("Unexpected error confirming batch stock-in")
+        raise HTTPException(status_code=500, detail="Unable to complete batch stock-in transaction")
 
 
 @router.post("/products/confirm", response_model=ProductOut, status_code=201)
